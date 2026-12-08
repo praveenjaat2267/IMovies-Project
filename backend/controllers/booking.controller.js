@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Booking = require('../models/Booking');
 const Show = require('../models/Show');
 const Payment = require('../models/Payment');
@@ -19,82 +20,105 @@ exports.createBooking = async (req, res, next) => {
         if (!seats || !Array.isArray(seats) || seats.length === 0) {
             return res.status(400).json({ msg: 'Please select at least one seat to book' });
         }
+        const uniqueSeats = [...new Set(seats.map(s => String(s).trim()).filter(Boolean))];
+        if (uniqueSeats.length === 0) {
+            return res.status(400).json({ msg: 'Please select at least one seat to book' });
+        }
         if (totalAmount === undefined || totalAmount === null || totalAmount <= 0) {
             return res.status(400).json({ msg: 'Valid total amount is required' });
         }
 
-        // If showId is provided, verify seat collision and lock seats
+        // Atomically claim seats and purge expired/consumed locks when showId is provided
         if (showId) {
-            const show = await Show.findById(showId);
-            if (show) {
-                const alreadyBooked = seats.filter(s => show.bookedSeats.includes(s));
-                if (alreadyBooked.length > 0) {
-                    return res.status(400).json({
-                        msg: `Seats [${alreadyBooked.join(', ')}] have already been booked by another viewer. Please choose other seats.`
-                    });
-                }
+            if (!mongoose.Types.ObjectId.isValid(showId)) {
+                return res.status(400).json({ msg: 'Invalid show ID' });
+            }
 
-                // Verify seats are not locked by another customer
-                const now = new Date();
-                const lockedByOthers = (show.lockedSeats || []).filter(
-                    l => seats.includes(l.seatNumber) &&
-                         l.userId.toString() !== req.user.id &&
-                         new Date(l.expiresAt) > now
-                );
-                if (lockedByOthers.length > 0) {
-                    return res.status(409).json({
-                        msg: `Seat(s) [${lockedByOthers.map(l => l.seatNumber).join(', ')}] are currently held by another viewer. Please select other seats.`
-                    });
-                }
+            const now = new Date();
+            const updatedShow = await Show.findOneAndUpdate(
+                {
+                    _id: showId,
+                    bookedSeats: { $nin: uniqueSeats },
+                    lockedSeats: {
+                        $not: {
+                            $elemMatch: {
+                                seatNumber: { $in: uniqueSeats },
+                                userId: { $ne: req.user.id },
+                                expiresAt: { $gt: now }
+                            }
+                        }
+                    }
+                },
+                {
+                    $addToSet: { bookedSeats: { $each: uniqueSeats } },
+                    $pull: {
+                        lockedSeats: {
+                            $or: [
+                                { seatNumber: { $in: uniqueSeats } },
+                                { expiresAt: { $lte: now } }
+                            ]
+                        }
+                    }
+                },
+                { new: true }
+            );
 
-                // Add to booked seats in the show document
-                show.bookedSeats.push(...seats);
-
-                // Release seat locks for these seats
-                if (show.lockedSeats && show.lockedSeats.length > 0) {
-                    show.lockedSeats = show.lockedSeats.filter(l => !seats.includes(l.seatNumber));
-                }
-
-                await show.save();
+            if (!updatedShow) {
+                return res.status(409).json({
+                    msg: 'One or more selected seats are no longer available'
+                });
             }
         }
 
-        // Create booking record
-        const newBooking = new Booking({
-            userId: req.user.id,
-            movieId,
-            movieTitle: movieTitle.trim(),
-            theaterId: theaterId || undefined,
-            theaterName: theaterName ? theaterName.trim() : 'IMovies Grand Screen',
-            showId: showId || undefined,
-            showTime: showTime || '07:30 PM',
-            showDate: showDate ? new Date(showDate) : new Date(),
-            seats,
-            totalAmount: Number(totalAmount),
-            status: 'Confirmed',
-            paymentStatus: 'Paid',
-            paymentMethod: paymentMethod || 'UPI / Card'
-        });
+        // Create booking and payment records; roll back seat claim if persistence fails
+        let savedBooking = null;
+        try {
+            const newBooking = new Booking({
+                userId: req.user.id,
+                movieId,
+                movieTitle: movieTitle.trim(),
+                theaterId: theaterId || undefined,
+                theaterName: theaterName ? theaterName.trim() : 'IMovies Grand Screen',
+                showId: showId || undefined,
+                showTime: showTime || '07:30 PM',
+                showDate: showDate ? new Date(showDate) : new Date(),
+                seats: uniqueSeats,
+                totalAmount: Number(totalAmount),
+                status: 'Confirmed',
+                paymentStatus: 'Paid',
+                paymentMethod: paymentMethod || 'UPI / Card'
+            });
 
-        const savedBooking = await newBooking.save();
+            savedBooking = await newBooking.save();
 
-        // Create associated Payment record
-        const transactionId = 'TXN-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6).toUpperCase();
-        const paymentRecord = new Payment({
-            bookingId: savedBooking._id,
-            userId: req.user.id,
-            transactionId,
-            amount: savedBooking.totalAmount,
-            paymentMethod: paymentMethod === 'Card' ? 'Card' : 'UPI',
-            status: 'Success'
-        });
-        await paymentRecord.save();
+            // Create associated Payment record
+            const transactionId = 'TXN-' + Date.now() + '-' + Math.random().toString(36).substring(2, 6).toUpperCase();
+            const paymentRecord = new Payment({
+                bookingId: savedBooking._id,
+                userId: req.user.id,
+                transactionId,
+                amount: savedBooking.totalAmount,
+                paymentMethod: paymentMethod === 'Card' ? 'Card' : 'UPI',
+                status: 'Success'
+            });
+            await paymentRecord.save();
 
-        res.status(201).json({
-            success: true,
-            booking: savedBooking,
-            payment: paymentRecord
-        });
+            res.status(201).json({
+                success: true,
+                booking: savedBooking,
+                payment: paymentRecord
+            });
+        } catch (persistErr) {
+            if (savedBooking) {
+                await Booking.findByIdAndDelete(savedBooking._id).catch(() => {});
+            }
+            if (showId) {
+                await Show.findByIdAndUpdate(showId, {
+                    $pull: { bookedSeats: { $in: uniqueSeats } }
+                }).catch(() => {});
+            }
+            throw persistErr;
+        }
     } catch (err) {
         next(err);
     }
@@ -175,13 +199,11 @@ exports.cancelBooking = async (req, res, next) => {
             return res.status(400).json({ msg: 'This booking is already cancelled' });
         }
 
-        // Release seats from show if applicable
-        if (booking.showId) {
-            const show = await Show.findById(booking.showId);
-            if (show) {
-                show.bookedSeats = show.bookedSeats.filter(s => !booking.seats.includes(s));
-                await show.save();
-            }
+        // Atomically release seats from show if applicable
+        if (booking.showId && booking.seats?.length) {
+            await Show.findByIdAndUpdate(booking.showId, {
+                $pull: { bookedSeats: { $in: booking.seats } }
+            });
         }
 
         booking.status = 'Cancelled';

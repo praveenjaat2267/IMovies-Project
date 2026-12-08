@@ -3,6 +3,11 @@ import { useParams, useNavigate, Link } from 'react-router-dom';
 import { movieAPI, showAPI, bookingAPI } from '../services/api';
 import QRCodeTicket from '../components/QRCodeTicket';
 
+const normalizeCity = (city) => {
+    if (!city) return 'All';
+    return city === 'Delhi NCR (IMAX)' ? 'Delhi NCR' : city;
+};
+
 function Booking() {
     const { id } = useParams();
     const navigate = useNavigate();
@@ -27,8 +32,10 @@ function Booking() {
     const [confirmedBooking, setConfirmedBooking] = useState(null);
     const [showSuccessModal, setShowSuccessModal] = useState(false);
 
-    // City filter for showtime selection
-    const [cityFilter, setCityFilter] = useState('All');
+    // City filter synced with Navbar city selector & localStorage
+    const [cityFilter, setCityFilter] = useState(() => {
+        return normalizeCity(localStorage.getItem('userCity'));
+    });
 
     const token = localStorage.getItem('token');
     const currentUserId = localStorage.getItem('userId');
@@ -52,12 +59,32 @@ function Booking() {
                 showAPI.getByMovie(id)
             ]);
 
+            const fetchedShows = showsRes.data || [];
             setMovie(movieRes.data);
-            setShows(showsRes.data);
+            setShows(fetchedShows);
 
-            if (showsRes.data && showsRes.data.length > 0) {
-                // If already selected, retain or refresh
-                setSelectedShow(prev => prev ? (showsRes.data.find(s => s._id === prev._id) || showsRes.data[0]) : showsRes.data[0]);
+            if (fetchedShows.length > 0) {
+                const savedCity = normalizeCity(localStorage.getItem('userCity'));
+                const hasMatchingSaved = savedCity === 'All' || fetchedShows.some(s => s.theater?.city === savedCity);
+
+                setCityFilter(prevCity => {
+                    const hasPrev = prevCity === 'All' || fetchedShows.some(s => s.theater?.city === prevCity);
+                    if (hasPrev) return prevCity;
+                    return hasMatchingSaved ? savedCity : 'All';
+                });
+
+                const activeCity = hasMatchingSaved ? savedCity : 'All';
+                const matchingShows = activeCity === 'All'
+                    ? fetchedShows
+                    : fetchedShows.filter(s => s.theater?.city === activeCity);
+
+                // If already selected, retain or refresh; otherwise pick first matching city show
+                setSelectedShow(prev => {
+                    if (prev && fetchedShows.some(s => s._id === prev._id)) {
+                        return fetchedShows.find(s => s._id === prev._id);
+                    }
+                    return matchingShows[0] || fetchedShows[0];
+                });
             }
         } catch (err) {
             console.error("Error loading booking details:", err);
@@ -70,6 +97,43 @@ function Booking() {
     useEffect(() => {
         loadBookingData();
     }, [loadBookingData]);
+
+    // Subscribe to Navbar city changes (same-tab CustomEvent & cross-tab storage event)
+    useEffect(() => {
+        const handleCityChanged = (e) => {
+            const nextCity = normalizeCity(e.detail || localStorage.getItem('userCity'));
+            setCityFilter(nextCity);
+        };
+
+        const handleStorage = (e) => {
+            if (e.key === 'userCity') {
+                setCityFilter(normalizeCity(e.newValue));
+            }
+        };
+
+        window.addEventListener('cityChanged', handleCityChanged);
+        window.addEventListener('storage', handleStorage);
+        return () => {
+            window.removeEventListener('cityChanged', handleCityChanged);
+            window.removeEventListener('storage', handleStorage);
+        };
+    }, []);
+
+    // Keep selectedShow aligned when cityFilter updates (unless seats are currently locked)
+    useEffect(() => {
+        if (shows.length === 0 || isLocked) return;
+        const matching = cityFilter === 'All'
+            ? shows
+            : shows.filter(s => s.theater?.city === cityFilter);
+        if (matching.length > 0 && !matching.some(s => s._id === selectedShow?._id)) {
+            setSelectedShow(matching[0]);
+            setSelectedSeats([]);
+            setErrorMsg('');
+        } else if (matching.length === 0 && selectedShow !== null) {
+            setSelectedShow(null);
+            setSelectedSeats([]);
+        }
+    }, [cityFilter, shows, isLocked, selectedShow]);
 
     // Handle seat lock expiration
     const handleLockExpired = useCallback(async () => {
@@ -386,11 +450,13 @@ function Booking() {
                                     type="button"
                                     className={`btn btn-sm px-3 py-1 rounded-pill mb-2 fw-semibold ${cityFilter === city ? 'btn-danger' : 'btn-outline-secondary'}`}
                                     onClick={() => {
-                                        setCityFilter(city);
-                                        if (!filteredShows.some(s => s._id === selectedShow?._id)) {
-                                            setSelectedShow(null);
-                                            setSelectedSeats([]);
+                                        if (isLocked && city !== cityFilter) {
+                                            if (!window.confirm('Changing city will release your locked seats. Continue?')) {
+                                                return;
+                                            }
+                                            handleUnlockSeats();
                                         }
+                                        setCityFilter(city);
                                     }}
                                 >
                                     {city === 'All' ? '🌍 All Cities' :
@@ -404,7 +470,16 @@ function Booking() {
                         {/* Grouped by Theater */}
                         <div className="p-3">
                             {filteredShows.length === 0 ? (
-                                <p className="text-muted small mb-0">No shows available in this city. Try another city.</p>
+                                <div className="d-flex align-items-center justify-content-between flex-wrap gap-2">
+                                    <p className="text-muted small mb-0">No shows available in {cityFilter}. Try another city.</p>
+                                    <button
+                                        type="button"
+                                        className="btn btn-sm btn-outline-danger rounded-pill"
+                                        onClick={() => setCityFilter('All')}
+                                    >
+                                        Show All Cities
+                                    </button>
+                                </div>
                             ) : (
                                 Object.entries(
                                     filteredShows.reduce((acc, show) => {

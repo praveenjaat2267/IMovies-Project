@@ -2,7 +2,7 @@ import React, { useState, useEffect } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 
 const CITIES = [
-    { id: 'delhi', name: 'Delhi NCR (IMAX)' },
+    { id: 'delhi', name: 'Delhi NCR' },
     { id: 'mumbai', name: 'Mumbai' },
     { id: 'bengaluru', name: 'Bengaluru' },
     { id: 'hyderabad', name: 'Hyderabad' },
@@ -25,7 +25,12 @@ function Navbar() {
 
     // City Location Selector: BookMyShow / District Style
     const [city, setCity] = useState(() => {
-        return localStorage.getItem('userCity') || 'Delhi NCR (IMAX)';
+        const saved = localStorage.getItem('userCity');
+        if (saved === 'Delhi NCR (IMAX)') {
+            localStorage.setItem('userCity', 'Delhi NCR');
+            return 'Delhi NCR';
+        }
+        return saved || 'Delhi NCR';
     });
 
     useEffect(() => {

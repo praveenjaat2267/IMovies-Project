@@ -9,6 +9,7 @@ router.post('/verify-otp', authController.verifyOtp);
 router.post('/resend-otp', authController.resendOtp);
 router.post('/login', authController.login);
 router.post('/send-login-otp', authController.sendLoginOtp);
+router.post('/verify-login-otp', authController.verifyLoginOtp);
 
 // Protected routes
 router.get('/me', verifyToken, authController.getProfile);

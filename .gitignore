@@ -1,1 +1,22 @@
+# Environment files
+.env
+.env.*
+!.env.example
 backend/.env
+backend/.env.*
+!backend/.env.example
+frontend/.env
+frontend/.env.*
+!frontend/.env.example
+
+# Dependencies & build artifacts
+node_modules/
+frontend/build/
+dist/
+
+# Logs & OS files
+*.log
+.DS_Store
+
+# Local unrelated subproject directory
+imovie/

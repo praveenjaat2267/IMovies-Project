@@ -263,13 +263,15 @@ function AdminDashboard() {
                     <p className="text-muted mb-4">
                         You must be signed in with an authorized Administrator profile to access this management dashboard.
                     </p>
-                    <div className="alert alert-info text-start small mb-4">
-                        <strong>Evaluation Credentials:</strong>
-                        <ul className="mb-0 mt-1">
-                            <li>Email: <code>admin@imovies.com</code></li>
-                            <li>Password: <code>admin123</code></li>
-                        </ul>
-                    </div>
+                    {process.env.NODE_ENV === 'development' && (
+                        <div className="alert alert-info text-start small mb-4">
+                            <strong>Demo Admin Credentials (Dev):</strong>
+                            <ul className="mb-0 mt-1">
+                                <li>Email: <code>admin@imovies.local</code></li>
+                                <li>Password: <code>Admin@1234</code></li>
+                            </ul>
+                        </div>
+                    )}
                     <button className="btn btn-danger w-100 fw-bold" onClick={() => navigate('/login')}>
                         Log In as Admin
                     </button>

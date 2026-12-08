@@ -270,7 +270,7 @@ function RegisterPage() {
                                 <input
                                     type="password"
                                     className="form-control form-control-sm"
-                                    placeholder="Enter system admin secret (e.g. admin123)"
+                                    placeholder="Enter system admin secret"
                                     value={adminSecret}
                                     onChange={(e) => setAdminSecret(e.target.value)}
                                     required={isAdminChecked}

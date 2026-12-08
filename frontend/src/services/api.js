@@ -1,8 +1,11 @@
 import axios from 'axios';
 
+export const API_BASE_URL = process.env.REACT_APP_API_URL || 'http://localhost:5000/api';
+export const SERVER_BASE_URL = API_BASE_URL.replace(/\/api\/?$/, '');
+
 // Base Axios Instance
 const api = axios.create({
-    baseURL: 'http://localhost:5000/api',
+    baseURL: API_BASE_URL,
     headers: {
         'Content-Type': 'application/json'
     }
@@ -42,6 +45,7 @@ api.interceptors.response.use(
 export const authAPI = {
     login: (credentials) => api.post('/auth/login', credentials),
     sendLoginOtp: (data) => api.post('/auth/send-login-otp', data),
+    verifyLoginOtp: (data) => api.post('/auth/verify-login-otp', data),
     register: (userData) => api.post('/auth/register', userData),
     verifyOtp: (data) => api.post('/auth/verify-otp', data),
     resendOtp: (data) => api.post('/auth/resend-otp', data),

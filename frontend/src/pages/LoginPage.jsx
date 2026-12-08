@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { authAPI } from '../services/api';
 
+const isDevelopment = process.env.NODE_ENV === 'development';
+
 function LoginPage() {
     // Mode: 'password' or 'otp'
     const [loginMode, setLoginMode] = useState('password');
@@ -9,6 +11,8 @@ function LoginPage() {
     // Common identifier: email or phone
     const [identifier, setIdentifier] = useState('');
     const [password, setPassword] = useState('');
+    const [isAdminLogin, setIsAdminLogin] = useState(false);
+    const [adminSecret, setAdminSecret] = useState('');
 
     // OTP mode states
     const [otpStep, setOtpStep] = useState(1); // 1: request, 2: verify
@@ -20,6 +24,14 @@ function LoginPage() {
     const [successMsg, setSuccessMsg] = useState('');
     const navigate = useNavigate();
 
+    const persistSession = (data) => {
+        localStorage.setItem('token', data.token);
+        localStorage.setItem('userId', data.user?.id || data.user?._id || '');
+        localStorage.setItem('userName', data.user?.name || data.name || 'User');
+        localStorage.setItem('userEmail', data.user?.email || '');
+        localStorage.setItem('userRole', data.user?.role || 'user');
+    };
+
     // Standard Password Login
     const handlePasswordLogin = async (e) => {
         e.preventDefault();
@@ -30,20 +42,16 @@ function LoginPage() {
         try {
             const res = await authAPI.login({
                 identifier: identifier.trim(),
-                password
+                password,
+                ...(isAdminLogin && { isAdmin: true, adminSecret: adminSecret.trim() })
             });
 
-            localStorage.setItem('token', res.data.token);
-            localStorage.setItem('userId', res.data.user?.id || res.data.user?._id || '');
-            localStorage.setItem('userName', res.data.user?.name || res.data.name || 'User');
-            localStorage.setItem('userEmail', res.data.user?.email || '');
-            localStorage.setItem('userRole', res.data.user?.role || 'user');
-
+            persistSession(res.data);
             alert(`Welcome back, ${res.data.user?.name || 'User'}!`);
             navigate(res.data.user?.role === 'admin' ? '/admin' : '/');
         } catch (err) {
             console.error(err);
-            setErrorMsg(err.response?.data?.msg || err.response?.data?.message || 'Invalid email/phone or password.');
+            setErrorMsg(err.response?.data?.message || err.response?.data?.msg || 'Invalid email/phone or password.');
         } finally {
             setLoading(false);
         }
@@ -56,19 +64,22 @@ function LoginPage() {
         setSuccessMsg('');
 
         if (!identifier.trim()) {
-            setErrorMsg("Please enter your registered phone number or email.");
+            setErrorMsg('Please enter your registered phone number or email.');
             return;
         }
 
         try {
             setLoading(true);
-            const res = await authAPI.sendLoginOtp({ identifier: identifier.trim() });
+            const res = await authAPI.sendLoginOtp({
+                identifier: identifier.trim(),
+                ...(isAdminLogin && { isAdmin: true, adminSecret: adminSecret.trim() })
+            });
             setMockOtp(res.data.otp || '');
             setOtpStep(2);
-            setSuccessMsg(res.data.msg || "Login OTP sent successfully.");
+            setSuccessMsg(res.data.message || res.data.msg || 'Login OTP sent successfully.');
         } catch (err) {
-            console.error("Login OTP error:", err);
-            setErrorMsg(err.response?.data?.msg || "Could not generate OTP for this account.");
+            console.error('Login OTP error:', err);
+            setErrorMsg(err.response?.data?.message || err.response?.data?.msg || 'Could not generate OTP for this account.');
         } finally {
             setLoading(false);
         }
@@ -81,38 +92,39 @@ function LoginPage() {
         setSuccessMsg('');
 
         if (!loginOtp || loginOtp.trim().length !== 6) {
-            setErrorMsg("Please enter the complete 6-digit OTP code.");
+            setErrorMsg('Please enter the complete 6-digit OTP code.');
             return;
         }
 
         try {
             setLoading(true);
-            const res = await authAPI.login({
+            const res = await authAPI.verifyLoginOtp({
                 identifier: identifier.trim(),
-                otp: loginOtp.trim()
+                otp: loginOtp.trim(),
+                ...(isAdminLogin && { isAdmin: true, adminSecret: adminSecret.trim() })
             });
 
-            localStorage.setItem('token', res.data.token);
-            localStorage.setItem('userId', res.data.user?.id || res.data.user?._id || '');
-            localStorage.setItem('userName', res.data.user?.name || res.data.name || 'User');
-            localStorage.setItem('userEmail', res.data.user?.email || '');
-            localStorage.setItem('userRole', res.data.user?.role || 'user');
-
+            persistSession(res.data);
             alert(`🎉 OTP Verified! Welcome back, ${res.data.user?.name || 'User'}!`);
             navigate(res.data.user?.role === 'admin' ? '/admin' : '/');
         } catch (err) {
-            console.error("OTP login error:", err);
-            setErrorMsg(err.response?.data?.msg || 'Invalid or expired OTP code.');
+            console.error('OTP login error:', err);
+            setErrorMsg(err.response?.data?.message || err.response?.data?.msg || 'Invalid or expired OTP code.');
         } finally {
             setLoading(false);
         }
     };
 
-    // Evaluator convenience demo fills
+    // Development-only demo admin quick-fill
     const fillAdminDemo = () => {
-        setLoginMode('password');
-        setIdentifier('admin@imovies.com');
-        setPassword('admin123');
+        setErrorMsg('');
+        setSuccessMsg('');
+        setIsAdminLogin(true);
+        setIdentifier('admin@imovies.local');
+        setAdminSecret('imovies-admin-2026');
+        if (loginMode === 'password') {
+            setPassword('Admin@1234');
+        }
     };
 
     return (
@@ -188,24 +200,52 @@ function LoginPage() {
                             />
                         </div>
 
-                        <button 
-                            type="submit" 
+                        <div className="form-check mb-3">
+                            <input
+                                className="form-check-input"
+                                type="checkbox"
+                                id="adminPasswordToggle"
+                                checked={isAdminLogin}
+                                onChange={(e) => setIsAdminLogin(e.target.checked)}
+                            />
+                            <label className="form-check-label small text-muted" htmlFor="adminPasswordToggle">
+                                Sign in as Theater Administrator
+                            </label>
+                        </div>
+
+                        {isAdminLogin && (
+                            <div className="mb-3">
+                                <label className="form-label fw-semibold small text-muted">Admin Secret</label>
+                                <input
+                                    type="password"
+                                    className="form-control"
+                                    placeholder="Enter admin secret"
+                                    value={adminSecret}
+                                    onChange={(e) => setAdminSecret(e.target.value)}
+                                    required={isAdminLogin}
+                                />
+                            </div>
+                        )}
+
+                        <button
+                            type="submit"
                             className="btn btn-danger w-100 fw-bold py-2 shadow-sm rounded-pill"
                             disabled={loading}
                         >
                             {loading ? 'Authenticating...' : 'Sign In'}
                         </button>
 
-                        {/* Demo Admin Auto-fill Button */}
-                        <div className="text-center mt-3 pt-3 border-top">
-                            <button
-                                type="button"
-                                className="btn btn-outline-warning btn-sm w-100 text-dark fw-semibold rounded-pill"
-                                onClick={fillAdminDemo}
-                            >
-                                ⚡ Fill Demo Admin (admin@imovies.com)
-                            </button>
-                        </div>
+                        {isDevelopment && (
+                            <div className="text-center mt-3 pt-3 border-top">
+                                <button
+                                    type="button"
+                                    className="btn btn-outline-secondary btn-sm w-100 fw-semibold rounded-pill"
+                                    onClick={fillAdminDemo}
+                                >
+                                    Fill Demo Admin Credentials
+                                </button>
+                            </div>
+                        )}
 
                         <p className="mt-3 mb-0 text-center small text-muted">
                             Don't have an account? <Link to="/register" className="text-danger fw-semibold">Register here</Link>
@@ -235,13 +275,52 @@ function LoginPage() {
                                     </small>
                                 </div>
 
-                                <button 
-                                    type="submit" 
+                                <div className="form-check mb-3">
+                                    <input
+                                        className="form-check-input"
+                                        type="checkbox"
+                                        id="adminOtpToggle"
+                                        checked={isAdminLogin}
+                                        onChange={(e) => setIsAdminLogin(e.target.checked)}
+                                    />
+                                    <label className="form-check-label small text-muted" htmlFor="adminOtpToggle">
+                                        Sign in as Theater Administrator
+                                    </label>
+                                </div>
+
+                                {isAdminLogin && (
+                                    <div className="mb-3">
+                                        <label className="form-label fw-semibold small text-muted">Admin Secret</label>
+                                        <input
+                                            type="password"
+                                            className="form-control"
+                                            placeholder="Enter admin secret"
+                                            value={adminSecret}
+                                            onChange={(e) => setAdminSecret(e.target.value)}
+                                            required={isAdminLogin}
+                                        />
+                                    </div>
+                                )}
+
+                                <button
+                                    type="submit"
                                     className="btn btn-danger w-100 fw-bold py-2 shadow-sm rounded-pill"
                                     disabled={loading}
                                 >
                                     {loading ? 'Sending Code...' : 'Get Sign-In OTP →'}
                                 </button>
+
+                                {isDevelopment && (
+                                    <div className="text-center mt-3 pt-3 border-top">
+                                        <button
+                                            type="button"
+                                            className="btn btn-outline-secondary btn-sm w-100 fw-semibold rounded-pill"
+                                            onClick={fillAdminDemo}
+                                        >
+                                            Fill Demo Admin Credentials
+                                        </button>
+                                    </div>
+                                )}
                             </form>
                         ) : (
                             <form onSubmit={handleVerifyLoginOtp}>
@@ -251,7 +330,7 @@ function LoginPage() {
 
                                 {mockOtp && (
                                     <div className="alert alert-warning py-2 px-3 small d-flex justify-content-between align-items-center mb-3">
-                                        <span>⚡ Code: <strong>{mockOtp}</strong></span>
+                                        <span>⚡ Dev OTP: <strong>{mockOtp}</strong></span>
                                         <button
                                             type="button"
                                             className="btn btn-sm btn-dark py-0 px-2 fw-semibold"
@@ -278,8 +357,8 @@ function LoginPage() {
                                     />
                                 </div>
 
-                                <button 
-                                    type="submit" 
+                                <button
+                                    type="submit"
                                     className="btn btn-success w-100 fw-bold py-2 mb-2 shadow-sm rounded-pill"
                                     disabled={loading || loginOtp.length !== 6}
                                 >

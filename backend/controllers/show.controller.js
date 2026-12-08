@@ -39,25 +39,16 @@ exports.getShowsByMovie = async (req, res, next) => {
     }
 };
 
-// Helper to purge expired locks on a show document
-const purgeExpiredLocks = async (show) => {
-    if (!show || !show.lockedSeats || show.lockedSeats.length === 0) return false;
-    const now = new Date();
-    const activeLocks = show.lockedSeats.filter(l => new Date(l.expiresAt) > now);
-    if (activeLocks.length !== show.lockedSeats.length) {
-        show.lockedSeats = activeLocks;
-        await show.save();
-        return true;
-    }
-    return false;
-};
-
 // @desc    Get single show details by ID (including booked & locked seats)
 // @route   GET /api/shows/:id
 // @access  Public
 exports.getShowById = async (req, res, next) => {
     try {
-        const show = await Show.findById(req.params.id)
+        const show = await Show.findByIdAndUpdate(
+            req.params.id,
+            { $pull: { lockedSeats: { expiresAt: { $lte: new Date() } } } },
+            { new: true }
+        )
             .populate('movie')
             .populate('theater');
 
@@ -65,7 +56,6 @@ exports.getShowById = async (req, res, next) => {
             return res.status(404).json({ msg: 'Show not found' });
         }
 
-        await purgeExpiredLocks(show);
         res.json(show);
     } catch (err) {
         if (err.kind === 'ObjectId') {
@@ -86,64 +76,86 @@ exports.lockSeats = async (req, res, next) => {
         if (!seats || !Array.isArray(seats) || seats.length === 0) {
             return res.status(400).json({ msg: 'Please provide an array of seats to lock' });
         }
+        const uniqueSeats = [...new Set(seats.map(s => String(s).trim()).filter(Boolean))];
+        if (uniqueSeats.length === 0) {
+            return res.status(400).json({ msg: 'Please provide an array of seats to lock' });
+        }
 
-        const show = await Show.findById(showId);
-        if (!show) {
+        const now = new Date();
+        const durationMinutes = Number(lockDurationMinutes) || 5;
+        const expiresAt = new Date(now.getTime() + durationMinutes * 60 * 1000);
+        const lockEntries = uniqueSeats.map(seat => ({
+            seatNumber: seat,
+            userId: req.user.id,
+            lockedAt: now,
+            expiresAt
+        }));
+
+        // Atomically purge expired locks and any prior locks by this user on these seats
+        const cleanedShow = await Show.findByIdAndUpdate(
+            showId,
+            {
+                $pull: {
+                    lockedSeats: {
+                        $or: [
+                            { expiresAt: { $lte: now } },
+                            { userId: req.user.id, seatNumber: { $in: uniqueSeats } }
+                        ]
+                    }
+                }
+            },
+            { new: true }
+        );
+
+        if (!cleanedShow) {
             return res.status(404).json({ msg: 'Show not found' });
         }
 
-        await purgeExpiredLocks(show);
-
-        // Check if any seat is already booked
-        const alreadyBooked = seats.filter(seat => show.bookedSeats.includes(seat));
-        if (alreadyBooked.length > 0) {
-            return res.status(400).json({
-                msg: `Seat(s) [${alreadyBooked.join(', ')}] have already been booked.`
-            });
-        }
-
-        // Check if any seat is locked by another user
-        const now = new Date();
-        const lockedByOthers = (show.lockedSeats || []).filter(
-            l => seats.includes(l.seatNumber) &&
-                 l.userId.toString() !== req.user.id &&
-                 new Date(l.expiresAt) > now
+        // Atomically acquire seat locks only if unbooked and unlocked by others
+        const lockedShow = await Show.findOneAndUpdate(
+            {
+                _id: showId,
+                bookedSeats: { $nin: uniqueSeats },
+                lockedSeats: {
+                    $not: {
+                        $elemMatch: {
+                            seatNumber: { $in: uniqueSeats },
+                            userId: { $ne: req.user.id },
+                            expiresAt: { $gt: now }
+                        }
+                    }
+                }
+            },
+            {
+                $push: { lockedSeats: { $each: lockEntries } }
+            },
+            { new: true }
         );
 
-        if (lockedByOthers.length > 0) {
-            const lockedSeatNumbers = lockedByOthers.map(l => l.seatNumber);
+        if (!lockedShow) {
+            const latestShow = await Show.findById(showId);
+            if (!latestShow) {
+                return res.status(404).json({ msg: 'Show not found' });
+            }
+            const alreadyBooked = uniqueSeats.filter(seat => latestShow.bookedSeats.includes(seat));
+            if (alreadyBooked.length > 0) {
+                return res.status(400).json({
+                    msg: `Seat(s) [${alreadyBooked.join(', ')}] have already been booked.`
+                });
+            }
+            const lockedSeatNumbers = (latestShow.lockedSeats || [])
+                .filter(l => uniqueSeats.includes(l.seatNumber) && l.userId.toString() !== req.user.id && new Date(l.expiresAt) > now)
+                .map(l => l.seatNumber);
             return res.status(409).json({
                 msg: `Seat(s) [${lockedSeatNumbers.join(', ')}] are currently reserved by another customer. Please choose different seats.`,
                 lockedSeats: lockedSeatNumbers
             });
         }
 
-        const durationMinutes = Number(lockDurationMinutes) || 5;
-        const expiresAt = new Date(Date.now() + durationMinutes * 60 * 1000);
-
-        if (!show.lockedSeats) show.lockedSeats = [];
-
-        // Remove any prior locks by this user on these seats
-        show.lockedSeats = show.lockedSeats.filter(
-            l => !(l.userId.toString() === req.user.id && seats.includes(l.seatNumber))
-        );
-
-        // Add new locks
-        for (const seat of seats) {
-            show.lockedSeats.push({
-                seatNumber: seat,
-                userId: req.user.id,
-                lockedAt: new Date(),
-                expiresAt
-            });
-        }
-
-        await show.save();
-
         res.json({
             success: true,
-            msg: `Seats [${seats.join(', ')}] locked for ${durationMinutes} minutes.`,
-            lockedSeats: seats,
+            msg: `Seats [${uniqueSeats.join(', ')}] locked for ${durationMinutes} minutes.`,
+            lockedSeats: uniqueSeats,
             expiresAt,
             lockTimeoutSeconds: durationMinutes * 60
         });
@@ -160,25 +172,19 @@ exports.unlockSeats = async (req, res, next) => {
         const { seats } = req.body;
         const showId = req.params.id;
 
-        const show = await Show.findById(showId);
+        const pullFilter = (seats && Array.isArray(seats) && seats.length > 0)
+            ? { userId: req.user.id, seatNumber: { $in: seats } }
+            : { userId: req.user.id };
+
+        const show = await Show.findByIdAndUpdate(
+            showId,
+            { $pull: { lockedSeats: pullFilter } },
+            { new: true }
+        );
+
         if (!show) {
             return res.status(404).json({ msg: 'Show not found' });
         }
-
-        if (!show.lockedSeats) show.lockedSeats = [];
-
-        if (seats && Array.isArray(seats) && seats.length > 0) {
-            show.lockedSeats = show.lockedSeats.filter(
-                l => !(l.userId.toString() === req.user.id && seats.includes(l.seatNumber))
-            );
-        } else {
-            // Unlock all seats held by this user for this show
-            show.lockedSeats = show.lockedSeats.filter(
-                l => l.userId.toString() !== req.user.id
-            );
-        }
-
-        await show.save();
 
         res.json({
             success: true,
